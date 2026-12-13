@@ -110,6 +110,8 @@ class SiteActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
 
     private var site: Site? = null
+    // hosts the saved software itself led us to (redirects, its LAN address ...): they stay inside the app
+    private val trustedHosts = HashSet<String>()
     private var shared: List<SharedFile> = emptyList()
     private var injected = false
     private var pollStart = 0L
@@ -169,8 +171,7 @@ class SiteActivity : Activity() {
             // would silently refuse and show nothing. So: accept it ONLY for the saved software's own address inside the local network.
             override fun onReceivedSslError(v: WebView, h: SslErrorHandler, e: SslError) {
                 val host = Uri.parse(e.url).host
-                val mine = site?.let { Uri.parse(it.url).host }
-                if (host != null && host == mine && Net.isLan(host)) h.proceed() else h.cancel()
+                if (host != null && host in trustedHosts && Net.isLan(host)) h.proceed() else h.cancel()
             }
 
             override fun onPageFinished(v: WebView, url: String) {
@@ -179,15 +180,21 @@ class SiteActivity : Activity() {
 
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val u = r.url
-                val mine = site?.let { Uri.parse(it.url).host }
-                if ((u.scheme == "http" || u.scheme == "https") && u.host != mine) {
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, u))
-                    } catch (e: Exception) {
-                    }
-                    return true
+                if (u.scheme != "http" && u.scheme != "https") return false
+                val host = u.host ?: return false
+                // the software's own host, or one it sent us to without the person tapping anything
+                // (HTTP redirect / script redirect, e.g. the Cloudflare link sending us to the PC's address):
+                // keep it inside the app and remember it as part of this software
+                if (host in trustedHosts || r.isRedirect || !r.hasGesture() || Net.isLan(host)) {
+                    trustedHosts.add(host)
+                    return false
                 }
-                return false
+                // only a real tap on a link to some other website goes to the browser
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, u))
+                } catch (e: Exception) {
+                }
+                return true
             }
 
             // serves the shared files to the page (same origin, so no CORS trouble)
@@ -398,6 +405,8 @@ class SiteActivity : Activity() {
     // ------------------------------------------------------ open a site
     private fun openSite(s: Site, files: List<SharedFile>) {
         site = s
+        trustedHosts.clear()
+        Uri.parse(s.url).host?.let { trustedHosts.add(it) }
         shared = files
         injected = false
         if (files.isNotEmpty()) Store.reportUsed(this, s.id)
